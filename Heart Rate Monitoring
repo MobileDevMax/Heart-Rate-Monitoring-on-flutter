@@ -1,0 +1,147 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_blue/flutter_blue.dart';
+
+void main() => runApp(HeartRateMonitorApp());
+
+class HeartRateMonitorApp extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Heart Rate Monitoring',
+      theme: ThemeData(
+        primarySwatch: Colors.red,
+      ),
+      home: HeartRateHomePage(),
+    );
+  }
+}
+
+class HeartRateHomePage extends StatefulWidget {
+  @override
+  _HeartRateHomePageState createState() => _HeartRateHomePageState();
+}
+
+class _HeartRateHomePageState extends State<HeartRateHomePage> {
+  FlutterBlue flutterBlue = FlutterBlue.instance;
+  BluetoothDevice? connectedDevice;
+  BluetoothCharacteristic? heartRateCharacteristic;
+  int? heartRate;
+  bool isScanning = false;
+
+  @override
+  void initState() {
+    super.initState();
+    startScan();
+  }
+
+  void startScan() {
+    setState(() {
+      isScanning = true;
+    });
+    flutterBlue.startScan(timeout: Duration(seconds: 4));
+    flutterBlue.scanResults.listen((results) {
+      for (ScanResult r in results) {
+        if (r.device.name.contains('Heart Rate') || r.device.name.contains('HR')) {
+          connectToDevice(r.device);
+          flutterBlue.stopScan();
+          break;
+        }
+      }
+    }).onDone(() {
+      setState(() {
+        isScanning = false;
+      });
+    });
+  }
+
+  void connectToDevice(BluetoothDevice device) async {
+    await device.connect();
+    setState(() {
+      connectedDevice = device;
+    });
+    discoverServices();
+  }
+
+  void discoverServices() async {
+    if (connectedDevice == null) return;
+
+    List<BluetoothService> services = await connectedDevice!.discoverServices();
+    for (var service in services) {
+      if (service.uuid.toString() == '0000180d-0000-1000-8000-00805f9b34fb') {
+        for (var characteristic in service.characteristics) {
+          if (characteristic.uuid.toString() == '00002a37-0000-1000-8000-00805f9b34fb') {
+            heartRateCharacteristic = characteristic;
+            subscribeToHeartRate();
+          }
+        }
+      }
+    }
+  }
+
+  void subscribeToHeartRate() async {
+    if (heartRateCharacteristic == null) return;
+
+    await heartRateCharacteristic!.setNotifyValue(true);
+    heartRateCharacteristic!.value.listen((value) {
+      int hr = parseHeartRate(value);
+      setState(() {
+        heartRate = hr;
+      });
+    });
+  }
+
+  int parseHeartRate(List<int> value) {
+    if (value.isEmpty) return 0;
+    int flags = value[0];
+    bool is16Bit = (flags & 0x1) != 0;
+
+    if (is16Bit) {
+      return value[1] | (value[2] << 8);
+    } else {
+      return value[1];
+    }
+  }
+
+  @override
+  void dispose() {
+    super.dispose();
+    if (connectedDevice != null) {
+      connectedDevice!.disconnect();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Heart Rate Monitoring'),
+      ),
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              'Current Heart Rate:',
+              style: TextStyle(fontSize: 24),
+            ),
+            SizedBox(height: 20),
+            Text(
+              heartRate != null ? '$heartRate bpm' : 'No data',
+              style: TextStyle(fontSize: 48, fontWeight: FontWeight.bold),
+            ),
+            SizedBox(height: 40),
+            ElevatedButton(
+              onPressed: isScanning ? null : startScan,
+              child: Text(isScanning ? 'Scanning...' : 'Find Devices'),
+            ),
+            if (connectedDevice != null)
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Text('Connected to: ${connectedDevice!.name}'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
